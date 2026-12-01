@@ -28,6 +28,12 @@ def error(message: str) -> Response:
     return response
 
 
+def _unauthorized(message: str) -> Response:
+    response = jsonify(error=message)
+    response.status_code = 401
+    return response
+
+
 blueprints = {}
 
 
@@ -125,9 +131,17 @@ def register(api, version, namespaces):
             used to authenticate subsequent requests. The token expires after
             the server-configured lifetime.
             """
-            auth = request.authorization
-            if auth is None:
-                return error("Authorization invalid")
+            # The user comes from basic auth or a firewall, not only basic auth.
+            if request.headers.get("Authorization", "").startswith("JWT-Token"):
+                return _unauthorized(
+                    "A token cannot be used to request a new token. "
+                    "Log in with your username and password instead."
+                )
+            if user.name == "anonymous":
+                return _unauthorized(
+                    "This server does not require authentication, "
+                    "so no token is needed."
+                )
             lifetime = current_app.simdb_config.get_option(
                 "server.token_lifetime", default=30
             )
@@ -137,7 +151,7 @@ def register(api, version, namespaces):
                 "exp": datetime.datetime.now(datetime.timezone.utc)
                 + datetime.timedelta(days=lifetime),
                 "iat": datetime.datetime.now(datetime.timezone.utc),
-                "sub": auth.username,
+                "sub": user.name,
                 "email": user.email,
             }
             ret = {

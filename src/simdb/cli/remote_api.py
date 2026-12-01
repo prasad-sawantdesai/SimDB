@@ -28,7 +28,7 @@ from typing import (
     Tuple,
     Union,
 )
-from urllib.parse import quote, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import appdirs
 import click
@@ -153,6 +153,33 @@ def _with_version_hint(message: str, args: Tuple) -> str:
     """Append the version mismatch hint to *message*, unless it already has it."""
     hint = _version_mismatch_hint(args[0] if args else None)
     return message if hint in message else message + hint
+
+
+def _firewall_login_error(response: "requests.Response", username: str) -> str:
+    """
+    Explain a failed F5 firewall login.
+
+    @param response: the final response of the login request, with its redirects.
+    @param username: the user who tried to log in.
+    @return: the error message to show.
+    """
+    # A rejected login is redirected to the logout page with an error code.
+    code = None
+    for step in (*response.history, response):
+        target = urlparse(step.headers.get("Location") or step.url or "")
+        if target.path.endswith("/my.logout.php3"):
+            code = parse_qs(target.query).get("errorcode", [None])[0]
+            break
+    if code is None and response.status_code != 401:
+        return (
+            "Failed to get firewall authentication cookies "
+            f"(HTTP {response.status_code})."
+        )
+    detail = f" (F5 error code {code})" if code else ""
+    return (
+        f"Firewall login failed for user {username}: check your username and "
+        f"password{detail}."
+    )
 
 
 def try_request(func: Callable) -> Callable:
@@ -764,9 +791,7 @@ class RemoteAPI:
                     s.headers["User-Agent"] = "it_script_basic"
                     p = s.post(f"{base_url}/my.policy", auth=auth)
                     if p.status_code != 200:
-                        raise RuntimeError(
-                            "Failed to get firewall authentication cookies"
-                        )
+                        raise RuntimeError(_firewall_login_error(p, username))
                     cookies = s.cookies
 
                 with cookies_path.open("wb") as f:
